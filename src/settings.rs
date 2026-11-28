@@ -158,6 +158,8 @@ pub struct Settings {
     pub text_weight: u16,
     pub text_size: f32,
     pub text_outline: bool,
+    /// Последние настройки фона под снимок.
+    pub backdrop: crate::backdrop::Backdrop,
 }
 
 impl Default for Settings {
@@ -180,6 +182,7 @@ impl Default for Settings {
             text_weight: 600,
             text_size: 26.0,
             text_outline: false,
+            backdrop: Default::default(),
         }
     }
 }

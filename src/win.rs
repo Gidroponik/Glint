@@ -2,6 +2,7 @@
 
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -12,6 +13,70 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+
+/// Главное окно убрано в трей и само показываться не должно.
+static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Прежняя оконная процедура главного окна.
+static MAIN_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// Следит, чтобы спрятанное в трей главное окно не появлялось само.
+/// GPUI при смене состава мониторов (например, после блокировки экрана, когда мониторы
+/// засыпали) разворачивает окно через `ShowWindow` — и спрятанное окно вылезало на экран.
+/// Здесь из любой такой попытки убирается показ, пока окно не попросили показать явно.
+pub fn guard_main(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::GWLP_WNDPROC;
+    if MAIN_PROC.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    unsafe {
+        let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, main_proc as *const () as isize);
+        MAIN_PROC.store(old, Ordering::SeqCst);
+    }
+}
+
+/// Отмечает, спрятано ли главное окно в трей.
+pub fn set_main_hidden(hidden: bool) {
+    MAIN_HIDDEN.store(hidden, Ordering::SeqCst);
+}
+
+unsafe extern "system" fn main_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC,
+    };
+    unsafe {
+        if msg == WM_WINDOWPOSCHANGING && MAIN_HIDDEN.load(Ordering::Relaxed) {
+            let pos = &mut *(lparam.0 as *mut WINDOWPOS);
+            if pos.flags.contains(SWP_SHOWWINDOW) {
+                // не показываем и заодно не отбираем фокус у окна, с которым работает пользователь
+                pos.flags &= !SWP_SHOWWINDOW;
+                pos.flags |= SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+            }
+        }
+        let old: WNDPROC = std::mem::transmute(MAIN_PROC.load(Ordering::Relaxed));
+        CallWindowProcW(old, hwnd, msg, wparam, lparam)
+    }
+}
+
+/// Скругляет углы безрамочного окна средствами системы (Windows 11).
+pub fn round_corners(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+    let pref = DWMWCP_ROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const std::ffi::c_void,
+            size_of_val(&pref) as u32,
+        );
+    }
+}
 
 pub fn enable_dpi_awareness() {
     unsafe {

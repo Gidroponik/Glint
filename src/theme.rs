@@ -62,6 +62,10 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "qr" => {
             r#"<rect x="2.5" y="2.5" width="8" height="8" rx="2"/><rect x="13.5" y="2.5" width="8" height="8" rx="2"/><rect x="2.5" y="13.5" width="8" height="8" rx="2"/><rect x="5.4" y="5.4" width="2.2" height="2.2" rx=".5" fill="black" stroke="none"/><rect x="16.4" y="5.4" width="2.2" height="2.2" rx=".5" fill="black" stroke="none"/><rect x="5.4" y="16.4" width="2.2" height="2.2" rx=".5" fill="black" stroke="none"/><rect x="13" y="13" width="3.6" height="3.6" rx=".9" fill="black" stroke="none"/><rect x="18.6" y="13" width="3.4" height="3.4" rx=".9" fill="black" stroke="none" opacity=".55"/><rect x="13" y="18.6" width="3.4" height="3.4" rx=".9" fill="black" stroke="none" opacity=".55"/><rect x="18.4" y="18.4" width="3.6" height="3.6" rx=".9" fill="black" stroke="none"/>"#
         }
+        // картинка в рамке: фон под снимок
+        "backdrop" => {
+            r#"<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>"#
+        }
         "ocr" => {
             r#"<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h8"/><path d="M7 12h10"/><path d="M7 16h6"/>"#
         }

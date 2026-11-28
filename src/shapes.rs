@@ -90,6 +90,102 @@ pub struct Outline {
 
 pub const TEXT_LINE_HEIGHT: f32 = 1.3;
 
+/// Направляющая, к которой прилипла перетаскиваемая надпись: вертикальная линия `x = at`
+/// (или горизонтальная `y = at`), протянутая от `from` до `to` по другой оси.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Guide {
+    pub vertical: bool,
+    pub at: f32,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// Левый край, центр и правый край (или верх, середина, низ) прямоугольника по оси.
+fn features(r: &R, vertical: bool) -> [f32; 3] {
+    if vertical {
+        [r.x, r.x + r.w / 2.0, r.right()]
+    } else {
+        [r.y, r.y + r.h / 2.0, r.bottom()]
+    }
+}
+
+/// «Умные направляющие», как в Photoshop: сдвигает прямоугольник `r` так, чтобы его край
+/// или центр совпал с краем или центром одной из целей, если до неё не дальше `reach`.
+/// Возвращает сдвиг по X и Y и направляющие, которые нужно показать.
+pub fn snap_rect(r: R, targets: &[R], reach: f32) -> (f32, f32, Vec<Guide>) {
+    let mut shift = [0.0f32; 2];
+    for (axis, vertical) in [true, false].into_iter().enumerate() {
+        let mine = features(&r, vertical);
+        // (расстояние, предпочтение центров, сдвиг)
+        let mut best: Option<(f32, u8, f32)> = None;
+        for t in targets {
+            for (i, f) in features(t, vertical).into_iter().enumerate() {
+                for (j, m) in mine.into_iter().enumerate() {
+                    let d = f - m;
+                    // при равном расстоянии центр к центру важнее, чем край к краю
+                    let rank = if i == 1 && j == 1 { 0 } else { 1 };
+                    let better = best.is_none_or(|(bd, br, _)| {
+                        d.abs() < bd - 0.01 || (d.abs() < bd + 0.01 && rank < br)
+                    });
+                    if d.abs() <= reach && better {
+                        best = Some((d.abs(), rank, d));
+                    }
+                }
+            }
+        }
+        shift[axis] = best.map_or(0.0, |b| b.2);
+    }
+    let moved = R { x: r.x + shift[0], y: r.y + shift[1], ..r };
+    let mut guides: Vec<Guide> = Vec::new();
+    for vertical in [true, false] {
+        let mine = features(&moved, vertical);
+        for t in targets {
+            for f in features(t, vertical) {
+                if !mine.iter().any(|m| (m - f).abs() < 0.5) {
+                    continue;
+                }
+                // линия тянется через надпись и цель
+                let (from, to) = if vertical {
+                    (moved.y.min(t.y), moved.bottom().max(t.bottom()))
+                } else {
+                    (moved.x.min(t.x), moved.right().max(t.right()))
+                };
+                match guides.iter_mut().find(|g| g.vertical == vertical && (g.at - f).abs() < 0.5) {
+                    Some(g) => {
+                        g.from = g.from.min(from);
+                        g.to = g.to.max(to);
+                    }
+                    None => guides.push(Guide { vertical, at: f, from, to }),
+                }
+            }
+        }
+    }
+    (shift[0], shift[1], guides)
+}
+
+impl Shape {
+    /// Рамка фигуры (без учёта толщины линии). У надписей размер зависит от шрифта,
+    /// поэтому для них — `None`: их рамку считает тот, кто знает шрифт.
+    pub fn bbox(&self) -> Option<R> {
+        match &self.kind {
+            Kind::Stroke(pts) | Kind::Curve(pts) => {
+                let first = *pts.first()?;
+                let (lo, hi) = pts.iter().fold((first, first), |(lo, hi), q| {
+                    (p(lo.x.min(q.x), lo.y.min(q.y)), p(hi.x.max(q.x), hi.y.max(q.y)))
+                });
+                Some(R::from_points(lo, hi))
+            }
+            Kind::Line(a, b)
+            | Kind::Arrow(a, b)
+            | Kind::Rect(a, b)
+            | Kind::Ellipse(a, b)
+            | Kind::Blur(a, b)
+            | Kind::Spot(a, b) => Some(R::from_points(*a, *b)),
+            Kind::Text { .. } => None,
+        }
+    }
+}
+
 /// Сила затемнения вокруг подсвеченных областей для выбранной толщины инструмента.
 pub fn spot_alpha(width: f32) -> f32 {
     (0.3 + width * 0.045).min(0.75)
@@ -608,5 +704,63 @@ mod tests {
         assert!(b[0].dist(raw[0]) < 3.0 && b[b.len() - 1].dist(raw[raw.len() - 1]) < 3.0);
         let shape = Shape { kind: Kind::Curve(b), color: 0, width: 2.0, alpha: 1.0 };
         assert!(shape.outlines()[0].segs.len() > 4);
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    const AREA: R = R { x: 100.0, y: 100.0, w: 800.0, h: 400.0 };
+
+    #[test]
+    fn snaps_center_to_center_and_shows_both_guides() {
+        // центр надписи в 3 px правее и 4 px ниже центра области
+        let r = R { x: 403.0, y: 284.0, w: 200.0, h: 40.0 };
+        let (dx, dy, guides) = snap_rect(r, &[AREA], 6.0);
+        assert_eq!((dx, dy), (-3.0, -4.0));
+        assert_eq!(guides.len(), 2, "{guides:?}");
+        let v = guides.iter().find(|g| g.vertical).unwrap();
+        assert_eq!((v.at, v.from, v.to), (500.0, 100.0, 500.0));
+        let h = guides.iter().find(|g| !g.vertical).unwrap();
+        assert_eq!((h.at, h.from, h.to), (300.0, 100.0, 900.0));
+    }
+
+    #[test]
+    fn far_from_everything_does_not_move() {
+        let r = R { x: 150.0, y: 150.0, w: 100.0, h: 30.0 };
+        let (dx, dy, guides) = snap_rect(r, &[AREA], 6.0);
+        assert_eq!((dx, dy), (0.0, 0.0));
+        assert!(guides.is_empty());
+    }
+
+    #[test]
+    fn aligns_left_edge_with_another_shape() {
+        let rect = R { x: 240.0, y: 160.0, w: 120.0, h: 60.0 };
+        // левый край надписи в 4 px от левого края прямоугольника, по вертикали далеко от всего
+        let r = R { x: 244.0, y: 360.0, w: 300.0, h: 50.0 };
+        let (dx, dy, guides) = snap_rect(r, &[AREA, rect], 6.0);
+        assert_eq!((dx, dy), (-4.0, 0.0));
+        let v = guides.iter().find(|g| g.vertical).unwrap();
+        // линия тянется от прямоугольника до надписи
+        assert_eq!((v.at, v.from, v.to), (240.0, 160.0, 410.0));
+    }
+
+    #[test]
+    fn closer_match_wins_over_center() {
+        // центр — в 5 px от центра области, а правый край — в 1 px от её правого края
+        let r = R { x: 699.0, y: 400.0, w: 200.0, h: 10.0 };
+        let wide = R { x: 100.0, y: 100.0, w: 1590.0, h: 400.0 };
+        let (dx, _, _) = snap_rect(r, &[AREA, wide], 6.0);
+        assert_eq!(dx, 1.0);
+    }
+
+    #[test]
+    fn bbox_of_stroke_and_rect() {
+        let s = |kind| Shape { kind, color: 0, width: 2.0, alpha: 1.0 };
+        let stroke = s(Kind::Stroke(vec![p(10.0, 50.0), p(30.0, 20.0), p(25.0, 70.0)]));
+        assert_eq!(stroke.bbox(), Some(R { x: 10.0, y: 20.0, w: 20.0, h: 50.0 }));
+        let rect = s(Kind::Rect(p(40.0, 30.0), p(10.0, 5.0)));
+        assert_eq!(rect.bbox(), Some(R { x: 10.0, y: 5.0, w: 30.0, h: 25.0 }));
     }
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 — 2026-11-29
+
+### Added
+
+- **Background.** A new toolbar button (or `Ctrl+B`) opens a window that puts the capture on a backdrop: fifteen gradients, padding, inset, corner radius and shadow, six aspect ratios and a 3 × 3 position grid. The preview shows the exact result; `Enter` or `Esc` copies it, `Ctrl+S` saves it. All sizes scale with the capture, so the same settings look the same on a small crop and on a 4K screen. Inset extends the capture seamlessly: each side continues with its own colors, and the thin border around Windows 11 windows is hidden. The last settings are remembered.
+- **Text alignment guides.** A dragged label snaps to the center and edges of the selection and of the other shapes, with pink guides like in Photoshop. `Alt` turns snapping off. A label can also be moved while it is being typed: drag the strip around it, or hold `Ctrl`.
+
+### Fixed
+
+- **Window appearing after unlocking the PC.** When the monitors changed while the screen was locked, the Glint window hidden in the tray could show up on its own. It now stays hidden until it is opened from the tray.
+
 ## 0.5.0 — 2026-11-19
 
 ### Added

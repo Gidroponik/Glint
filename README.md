@@ -41,6 +41,7 @@ Get `glint.exe` from [Releases](https://github.com/Gidroponik/Glint/releases). N
 - Optional saving of every capture to a folder, or "Save as" for a single one.
 - Copy right after selecting, for quick captures without the editor.
 - Pin a capture on top of other windows to keep it in view. Drag it to move, pull a corner or scroll to resize, double-click to close.
+- Background: put the capture on a gradient with padding, rounded corners and a shadow, ready to share.
 
 **App**
 
@@ -92,6 +93,7 @@ If Windows or another program already uses the shortcut (`PrtSc`, `Alt+PrtSc`, `
 | `Esc` / `Enter` | Copy the selection and close. Without a selection, `Esc` closes. |
 | `Ctrl+S` | Save as |
 | `Ctrl+P` | Pin the selection on top of other windows |
+| `Ctrl+B` | Add a background to the selection |
 | `Ctrl+T` | Text mode: drag over recognized words, then copy. Double-click selects a line, `Ctrl+A` selects all. |
 | `C` or right click before selecting | Copy the color under the cursor as `#RRGGBB` |
 | Click before selecting | Select the window under the cursor |
@@ -103,7 +105,25 @@ If Windows or another program already uses the shortcut (`PrtSc`, `Alt+PrtSc`, `
 
 A pinned capture: drag to move, pull a corner or use the mouse wheel to resize, `Ctrl+C` to copy, double-click, right click or `Esc` to close.
 
-While typing text: arrows, `Home`/`End`, `Shift` to select, `Ctrl+A`, `Ctrl+C`/`X`/`V`. Double-click a finished label to edit it again; drag it to move.
+## Background
+
+The picture button in the toolbar (or `Ctrl+B`) opens the selection, with everything drawn on it, in a separate window. The left side shows the result, the right side has the settings:
+
+| Setting | What it does |
+| --- | --- |
+| **Background** | Fifteen backdrops: twelve gradients, plus graphite, white and black. |
+| **Padding** | Space between the capture and the edge of the picture. |
+| **Inset** | Extends the capture past its edges, so the content does not touch the rounded corners. Each side continues with the colors right next to it, and the thin line Windows draws around windows — together with the desktop showing through their rounded corners — is covered, so the extra space looks like part of the capture. |
+| **Corner radius** | Rounds the corners of the capture. |
+| **Shadow** | Size and strength of the shadow under the capture. |
+| **Ratio** | Auto, 16:9, 3:2, 4:3, 1:1 or 9:16. The backdrop grows to the chosen ratio; the capture is never scaled. |
+| **Position** | Where the capture sits on the backdrop. At an edge it touches the edge, without padding and rounding on that side. |
+
+`Enter`, `Esc` or **Copy** put the result on the clipboard, `Ctrl+S` or **Save** writes it to a file. The × button closes the window without copying. Sizes are relative to the capture, so the same settings look the same at any resolution. The last settings are remembered.
+
+While typing text: arrows, `Home`/`End`, `Shift` to select, `Ctrl+A`, `Ctrl+C`/`X`/`V`. Double-click a finished label to edit it again; drag it to move. While typing, drag the label by the strip around it, or hold `Ctrl` and drag anywhere on it.
+
+While a label is dragged, it snaps to the center and edges of the selection and of the other shapes, and pink guides show what it is aligned to — like smart guides in Photoshop. Hold `Alt` to move it freely.
 
 ## Build
 

@@ -1,7 +1,7 @@
 //! Полноэкранный оверлей: «замороженный» снимок, выделение области и редактор аннотаций.
 
 use crate::export::{self, Crop};
-use crate::shapes::{self, Kind, Outline, P, R, Seg, Shape, TEXT_LINE_HEIGHT, p};
+use crate::shapes::{self, Guide, Kind, Outline, P, R, Seg, Shape, TEXT_LINE_HEIGHT, p};
 use crate::theme::{self, icon};
 use crate::{Action, AppState, fonts, win};
 use gpui::prelude::*;
@@ -47,7 +47,7 @@ const TOOLS: [(Tool, &str); 11] = [
 ];
 
 const WIDTHS: [f32; 3] = [2.0, 4.0, 8.0];
-const TOOLBAR_W: f32 = 1090.0;
+const TOOLBAR_W: f32 = 1124.0;
 /// Лупа: число увеличенных пикселей по стороне и размер одного из них.
 const LOUPE_CELLS: i32 = 15;
 const LOUPE_CELL: f32 = 8.0;
@@ -57,6 +57,12 @@ const TOOLBAR_H: f32 = 46.0;
 /// Цвет рамки и значка найденного QR-кода.
 const QR_ACCENT: u32 = 0x30D158;
 const HANDLE_HIT: f32 = 9.0;
+/// Как близко (в логических пикселях) надпись прилипает к краю или центру.
+const SNAP_REACH: f32 = 7.0;
+/// Полоса вокруг набираемой надписи, за которую её можно тащить, не выходя из набора.
+const GRAB_RING: f32 = 7.0;
+/// Цвет направляющих выравнивания.
+const GUIDE_COLOR: u32 = 0xFF2BD6;
 
 enum Drag {
     None,
@@ -110,6 +116,10 @@ pub struct Overlay {
     pick: Option<(usize, usize)>,
     /// QR-коды, найденные на снимке.
     codes: Vec<QrHit>,
+    /// Направляющие, к которым сейчас прилипла перетаскиваемая надпись.
+    guides: Vec<Guide>,
+    /// Курсор над надписью, которую можно схватить и потащить.
+    hand: bool,
     auto_shapes: bool,
     instant: bool,
     closed: bool,
@@ -159,6 +169,7 @@ struct Snap {
     note: Option<&'static str>,
     /// Рамки QR-кодов внутри выделенной области.
     codes: Vec<R>,
+    guides: Vec<Guide>,
     sel: Option<R>,
     shapes: Vec<Shape>,
     editing: Option<usize>,
@@ -251,6 +262,8 @@ impl Overlay {
             ocr_failed: None,
             pick: None,
             codes: Vec::new(),
+            guides: Vec::new(),
+            hand: false,
             auto_shapes: s.auto_shapes,
             instant: s.instant_copy,
             closed: false,
@@ -304,8 +317,42 @@ impl Overlay {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, s)| text_bounds(s, window).is_some_and(|r| r.contains(q)))
+            .find(|(i, s)| {
+                text_bounds(s, window).is_some_and(|r| {
+                    // у набираемой надписи есть ещё полоса для перетаскивания вокруг рамки
+                    let g = if self.editing == Some(*i) { GRAB_RING } else { 0.0 };
+                    R { x: r.x - g, y: r.y - g, w: r.w + g * 2.0, h: r.h + g * 2.0 }.contains(q)
+                })
+            })
             .map(|(i, _)| i)
+    }
+
+    /// Можно ли из точки `q` потащить надпись `i`: готовую — за любое место,
+    /// набираемую — за полосу вокруг текста или с зажатым Ctrl.
+    fn grabs_text(&self, i: usize, q: P, ctrl: bool, window: &Window) -> bool {
+        if self.editing != Some(i) {
+            return true;
+        }
+        ctrl || !self.shapes.get(i).and_then(|s| text_box(s, window)).is_some_and(|b| b.contains(q))
+    }
+
+    /// Рамки, к которым прилипает надпись `skip`: выделенная область и все остальные фигуры.
+    fn align_targets(&self, skip: usize, window: &Window) -> Vec<R> {
+        let mut out: Vec<R> = self.sel.into_iter().collect();
+        for (i, s) in self.shapes.iter().enumerate() {
+            if i == skip {
+                continue;
+            }
+            let r = match s.kind {
+                Kind::Text { .. } => text_box(s, window),
+                _ => s.bbox(),
+            };
+            // совсем мелкие штрихи только мешали бы
+            if let Some(r) = r.filter(|r| r.w >= 4.0 || r.h >= 4.0) {
+                out.push(r);
+            }
+        }
+        out
     }
 
     /// Выбирает надпись и подтягивает её стиль в панель инструментов.
@@ -660,7 +707,13 @@ impl Overlay {
                     }
                 }
                 self.select_text(i);
-                if self.editing == Some(i) || ev.click_count >= 2 {
+                let move_editing = self.editing == Some(i) && self.grabs_text(i, q, ev.modifiers.control, window);
+                if move_editing {
+                    // набираемую надпись тащат за полосу вокруг неё или с Ctrl — набор не прерывается
+                    if let Kind::Text { at, .. } = &self.shapes[i].kind {
+                        self.drag = Drag::MoveText { idx: i, grab: q, orig: *at };
+                    }
+                } else if self.editing == Some(i) || ev.click_count >= 2 {
                     // В режиме набора клик ставит каретку, протяжка выделяет текст,
                     // двойной клик выделяет слово, тройной — всё.
                     let was_editing = self.editing == Some(i);
@@ -773,9 +826,39 @@ impl Overlay {
         self.cursor = q;
         let (ww, wh) = self.win_size();
         let shift = ev.modifiers.shift;
+        if let Drag::MoveText { idx, grab, orig } = self.drag {
+            let mut to = p(orig.x + q.x - grab.x, orig.y + q.y - grab.y);
+            self.guides.clear();
+            // Alt — двигать свободно, без прилипания
+            let boxed = self.shapes.get(idx).and_then(|s| text_box(s, window));
+            if let (false, Some(b)) = (ev.modifiers.alt, boxed) {
+                let at = match &self.shapes[idx].kind {
+                    Kind::Text { at, .. } => *at,
+                    _ => to,
+                };
+                // рамка текста на новом месте
+                let moved = R { x: b.x - at.x + to.x, y: b.y - at.y + to.y, ..b };
+                let targets = self.align_targets(idx, window);
+                let (dx, dy, guides) = shapes::snap_rect(moved, &targets, SNAP_REACH);
+                to = p(to.x + dx, to.y + dy);
+                self.guides = guides;
+            }
+            if let Some(Shape { kind: Kind::Text { at, .. }, .. }) = self.shapes.get_mut(idx) {
+                *at = to;
+            }
+            cx.notify();
+            return;
+        }
         match &mut self.drag {
             Drag::None => {
-                if self.sel.is_none() {
+                // над надписью, которую можно потащить, курсор — «рука»
+                let hand = self.sel.is_some_and(|s| s.contains(q))
+                    && matches!(self.tool, Tool::Select | Tool::Text)
+                    && self
+                        .hit_text(q, window)
+                        .is_some_and(|i| self.grabs_text(i, q, ev.modifiers.control, window));
+                if self.sel.is_none() || hand != self.hand {
+                    self.hand = hand;
                     cx.notify();
                 }
                 return;
@@ -823,16 +906,8 @@ impl Overlay {
                     }
                 }
             }
-            Drag::MoveText { idx, grab, orig } => {
-                let to = p(orig.x + q.x - grab.x, orig.y + q.y - grab.y);
-                if let Some(Shape {
-                    kind: Kind::Text { at, .. },
-                    ..
-                }) = self.shapes.get_mut(*idx)
-                {
-                    *at = to;
-                }
-            }
+            // обрабатывается выше, вместе с прилипанием
+            Drag::MoveText { .. } => {}
             Drag::Draw { start, raw } => {
                 let a = *start;
                 let kind = match self.tool {
@@ -882,7 +957,8 @@ impl Overlay {
                     self.redo.clear();
                 }
             }
-            Drag::MoveText { .. } | Drag::SelectText { .. } | Drag::PickText { .. } => {}
+            Drag::MoveText { .. } => self.guides.clear(),
+            Drag::SelectText { .. } | Drag::PickText { .. } => {}
             Drag::Draw { raw, .. } => {
                 if let Some(mut shape) = self.current.take() {
                     let freehand = matches!(self.tool, Tool::Pen | Tool::Marker);
@@ -1070,6 +1146,8 @@ impl Overlay {
                 self.finish(Action::Save, window, cx);
             } else if win::vk_down(0x50) {
                 self.finish(Action::Pin, window, cx);
+            } else if win::vk_down(0x42) {
+                self.finish(Action::Backdrop, window, cx);
             } else if win::vk_down(0x54) {
                 if self.sel.is_some() {
                     self.commit_text();
@@ -1229,6 +1307,8 @@ impl Overlay {
         self.close(window, cx);
         if action == Action::Pin {
             cx.defer(move |cx| crate::pin::open(rendered, at.0, at.1, cx));
+        } else if action == Action::Backdrop {
+            cx.defer(move |cx| crate::studio::open(rendered, cx));
         } else if action == Action::Text {
             crate::deliver_text(rendered, cx);
         } else {
@@ -1253,6 +1333,7 @@ impl Overlay {
             },
             pick: self.pick,
             codes: self.visible_codes().into_iter().map(|(_, r)| r).collect(),
+            guides: self.guides.clone(),
             note: if self.tool != Tool::Pick {
                 None
             } else if self.ocr_pending.is_some() || self.ocr.is_none() {
@@ -1577,6 +1658,10 @@ impl Overlay {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish(Action::Pin, window, cx)),
             ))
+            .child(btn(false).child(glyph("backdrop", false, true)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish(Action::Backdrop, window, cx)),
+            ))
             .child(btn(false).child(glyph("save", false, true)).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish(Action::Save, window, cx)),
@@ -1652,6 +1737,60 @@ impl Overlay {
         if std::env::var_os("GLINT_HOVERTEST").is_some() {
             let at = MouseMoveEvent { position: gp(p(700.0, 300.0)), pressed_button: None, modifiers: m };
             self.on_move(&at, window, cx);
+            cx.notify();
+            return;
+        }
+        // GLINT_SNAPTEST: область, прямоугольник и надпись, которую тащат почти в центр области.
+        // Перетаскивание не отпускается — для снимка направляющих.
+        if std::env::var_os("GLINT_SNAPTEST").is_some() {
+            drag(self, &[p(180.0, 140.0), p(600.0, 400.0), p(1130.0, 690.0)], window, cx);
+            self.tool = Tool::Rect;
+            drag(self, &[p(240.0, 200.0), p(300.0, 260.0), p(420.0, 300.0)], window, cx);
+            self.tool = Tool::Select;
+            self.shapes.push(Shape {
+                kind: Kind::Text {
+                    at: p(300.0, 560.0),
+                    text: "Centered title".into(),
+                    size: 40.0,
+                    weight: 700,
+                    outline: false,
+                },
+                color: 0xFFFFFF,
+                width: 4.0,
+                alpha: 1.0,
+            });
+            let i = self.shapes.len() - 1;
+            let b = text_box(&self.shapes[i], window).unwrap();
+            // GLINT_SNAPTEST=edit — надпись в режиме набора, тащим за полосу слева от текста
+            let typing = std::env::var("GLINT_SNAPTEST").is_ok_and(|v| v == "edit");
+            if typing {
+                self.editing = Some(i);
+                self.caret = 3;
+                self.anchor = 3;
+            }
+            let grab = p(if typing { b.x - 9.0 } else { b.x + 12.0 }, b.y + b.h / 2.0);
+            let sel = self.sel.unwrap();
+            // центр надписи — в 3 px правее и 4 px ниже центра области
+            let want = p(sel.x + sel.w / 2.0 + 3.0, sel.y + sel.h / 2.0 + 4.0);
+            let to = p(grab.x + want.x - (b.x + b.w / 2.0), grab.y + want.y - (b.y + b.h / 2.0));
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: gp(grab),
+                modifiers: m,
+                click_count: 1,
+                first_mouse: false,
+            };
+            self.on_down(&down, window, cx);
+            let mv = MouseMoveEvent { position: gp(to), pressed_button: Some(MouseButton::Left), modifiers: m };
+            self.on_move(&mv, window, cx);
+            let b = text_box(&self.shapes[i], window).unwrap();
+            eprintln!(
+                "snap: text center {:?}, area center {:?}, guides {}, typing {:?}",
+                (b.x + b.w / 2.0, b.y + b.h / 2.0),
+                (sel.x + sel.w / 2.0, sel.y + sel.h / 2.0),
+                self.guides.len(),
+                self.editing
+            );
             cx.notify();
             return;
         }
@@ -1806,6 +1945,15 @@ impl Overlay {
 
     /// Первый Esc завершает ввод текста, второй — копирует выделение и закрывает оверлей.
     pub fn selftest_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // GLINT_BGTEST: открыть окно фона для выделенной области.
+        if std::env::var_os("GLINT_BGTEST").is_some() {
+            self.finish(Action::Backdrop, window, cx);
+            return;
+        }
+        // GLINT_SNAPTEST: оставить перетаскивание как есть — для снимка направляющих.
+        if std::env::var_os("GLINT_SNAPTEST").is_some() {
+            return;
+        }
         // GLINT_PINTEST: закрепить выделенную область поверх окон.
         if std::env::var_os("GLINT_PINTEST").is_some() {
             self.finish(Action::Pin, window, cx);
@@ -1868,7 +2016,11 @@ impl Render for Overlay {
         // в отладочных прогонах окно за экраном не бывает активным — считаем его активным
         let offscreen = cfg!(debug_assertions) && std::env::var_os("GLINT_OFFSCREEN").is_some();
         let snap = self.snapshot(window.is_window_active() || offscreen);
-        let pointer = if self.tool == Tool::Pick && self.sel.is_some() {
+        let pointer = if matches!(self.drag, Drag::MoveText { .. }) {
+            CursorStyle::ClosedHand
+        } else if self.hand && matches!(self.drag, Drag::None) {
+            CursorStyle::OpenHand
+        } else if self.tool == Tool::Pick && self.sel.is_some() {
             CursorStyle::IBeam
         } else {
             CursorStyle::Crosshair
@@ -2127,6 +2279,12 @@ fn note_font(weight: u16) -> Font {
 
 /// Рамка надписи (с небольшим полем) — для попадания мышью и подсветки выбора.
 fn text_bounds(shape: &Shape, window: &Window) -> Option<R> {
+    let b = text_box(shape, window)?;
+    Some(R { x: b.x - 6.0, y: b.y - 3.0, w: b.w + 12.0, h: b.h + 6.0 })
+}
+
+/// Рамка самого текста, без полей: по ней надпись выравнивается.
+fn text_box(shape: &Shape, window: &Window) -> Option<R> {
     let Kind::Text {
         at,
         text,
@@ -2160,10 +2318,10 @@ fn text_bounds(shape: &Shape, window: &Window) -> Option<R> {
         w = w.max(f32::from(shaped.width));
     }
     Some(R {
-        x: at.x - 6.0,
-        y: at.y - 3.0,
-        w: w + 12.0,
-        h: lines as f32 * size * TEXT_LINE_HEIGHT + 6.0,
+        x: at.x,
+        y: at.y,
+        w,
+        h: lines as f32 * size * TEXT_LINE_HEIGHT,
     })
 }
 
@@ -2387,6 +2545,18 @@ fn paint(snap: &Snap, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App)
                 }
             }
         });
+        // Направляющие выравнивания: к чему прилипла перетаскиваемая надпись.
+        // Тёмная подложка под яркой линией — чтобы линия читалась на любом снимке.
+        for (half, c) in [(1.6, color(0x000000, 0.45)), (0.75, color(GUIDE_COLOR, 1.0))] {
+            for g in &snap.guides {
+                let r = if g.vertical {
+                    R { x: g.at - half, y: g.from, w: half * 2.0, h: g.to - g.from }
+                } else {
+                    R { x: g.from, y: g.at - half, w: g.to - g.from, h: half * 2.0 }
+                };
+                window.paint_quad(fill(rect(&r), c));
+            }
+        }
         if let Some(note) = snap.note {
             paint_label(note, p(sel.x + 8.0, sel.y + 8.0), window, cx);
         }

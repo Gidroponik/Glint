@@ -96,6 +96,8 @@ pub fn open(visible: bool, cx: &mut App) {
         .expect("main window");
     cx.global_mut::<AppState>().main = Some(handle);
     crate::after_open(handle, cx, move |hwnd| {
+        win::guard_main(hwnd);
+        win::set_main_hidden(!visible);
         win::make_frameless(hwnd, x, y, pw, ph, visible, !offscreen);
     });
 }
@@ -105,6 +107,8 @@ fn hide(window: &Window) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
+        // с этого момента окно показывается только по явной просьбе (трей, повторный запуск)
+        win::set_main_hidden(true);
     }
 }
 
@@ -112,6 +116,7 @@ pub fn show(cx: &mut App) {
     if let Some(main) = cx.global::<AppState>().main {
         let _ = main.update(cx, |_, window, _| {
             if let Some(hwnd) = win::hwnd_of(window) {
+                win::set_main_hidden(false);
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -119,6 +124,21 @@ pub fn show(cx: &mut App) {
                 }
             }
             window.refresh();
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn showtest(cx: &mut App) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOWNORMAL};
+    if let Some(main) = cx.global::<AppState>().main {
+        let _ = main.update(cx, |_, window, _| {
+            let Some(hwnd) = win::hwnd_of(window) else { return };
+            unsafe {
+                let before = IsWindowVisible(hwnd).as_bool();
+                let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+                eprintln!("showtest: visible {before} -> {}", IsWindowVisible(hwnd).as_bool());
+            }
         });
     }
 }

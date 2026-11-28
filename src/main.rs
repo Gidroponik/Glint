@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod autostart;
+mod backdrop;
 mod blur;
 mod capture;
 mod export;
@@ -14,6 +15,7 @@ mod pin;
 mod qr;
 mod settings;
 mod shapes;
+mod studio;
 mod theme;
 mod toast;
 mod win;
@@ -37,6 +39,8 @@ pub enum Action {
     Text,
     /// Закрепить снимок поверх окон.
     Pin,
+    /// Открыть окно фона: градиент, поля, скругление и тень под снимок.
+    Backdrop,
 }
 
 pub struct AppState {
@@ -90,6 +94,18 @@ fn main() {
         #[cfg(debug_assertions)]
         if std::env::var_os("GLINT_SELFTEST").is_some() {
             selftest(cx);
+        }
+        // Отладка: GLINT_SHOWTEST — показать спрятанное главное окно так, как это делает GPUI
+        // при смене мониторов, и сообщить, появилось ли оно.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GLINT_SHOWTEST").is_some() {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let _ = cx.update(home::showtest);
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let _ = cx.update(quit);
+            })
+            .detach();
         }
         // В простое (нет ни одного видимого окна) возвращаем системе неиспользуемую память:
         // приложение почти всё время сидит в трее и не должно держать её за собой.
@@ -335,7 +351,8 @@ fn selftest(cx: &mut App) {
         let _ = handle.update(cx, |ov, window, cx| ov.selftest(window, cx));
         wait(2500).await;
         let _ = handle.update(cx, |ov, window, cx| ov.selftest_finish(window, cx));
-        wait(3500).await;
+        // окну фона нужно время: в нём ещё нажимают кнопки
+        wait(if std::env::var_os("GLINT_BGTEST").is_some() { 14000 } else { 3500 }).await;
         let _ = cx.update(quit);
     })
     .detach();
